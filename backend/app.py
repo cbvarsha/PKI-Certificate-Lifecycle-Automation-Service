@@ -1,6 +1,7 @@
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import update
 from datetime import datetime, timezone
 import os
 
@@ -24,11 +25,31 @@ def seed():
 def health(): return jsonify(status='ok',database='online',hsm='online',jobs='healthy')
 @app.get('/api/approvals')
 def approvals():
-    return jsonify([{'id':a.id,'title':a.title,'commonName':a.common_name,'requester':a.requester,'environment':a.environment,'type':a.cert_type,'status':a.status,'date':'24 Sep 2026, 09:14'} for a in Approval.query.order_by(Approval.id.desc()).all()])
+    return jsonify([{'id':a.id,'title':a.title,'commonName':a.common_name,'requester':a.requester,'environment':a.environment,'type':a.cert_type,'status':a.status,'date':a.created_at.replace(tzinfo=timezone.utc).isoformat()} for a in Approval.query.order_by(Approval.id.desc()).all()])
 @app.post('/api/approvals/<int:i>/<action>')
-def decision(i,action):
-    if action not in ('approve','reject'): return jsonify(error='invalid action'),400
-    a=Approval.query.get_or_404(i); a.status='APPROVED' if action=='approve' else 'REJECTED'; db.session.add(Audit(event='REQUEST_'+a.status,detail=f'{a.common_name} {a.status.lower()} by Security Admin')); db.session.commit(); return jsonify(ok=True,status=a.status)
+def decision(i, action):
+    outcomes = {'approve': 'APPROVED', 'reject': 'REJECTED'}
+    if action not in outcomes:
+        return jsonify(error='invalid action'), 400
+
+    approval = db.get_or_404(Approval, i)
+    status = outcomes[action]
+    change = db.session.execute(
+        update(Approval)
+        .where(Approval.id == i, Approval.status == 'PENDING')
+        .values(status=status)
+    )
+    if change.rowcount != 1:
+        db.session.rollback()
+        return jsonify(error='request already decided'), 409
+
+    db.session.add(Audit(
+        event='REQUEST_' + status,
+        detail=f'{approval.common_name} {status.lower()} by demo reviewer',
+    ))
+    db.session.commit()
+    return jsonify(ok=True, status=status)
+
 @app.get('/api/search')
 def search():
     q=request.args.get('q','').lower(); items=['api.payment.internal','web-app.internal','batch-service','monitoring.internal','deploy-agent','TLS Server Policy v2.0','Production HSM','Azure Key Vault (Dev)']; return jsonify([x for x in items if q in x.lower()][:8])
@@ -36,4 +57,4 @@ def search():
 def audit(): return jsonify([{'event':x.event,'detail':x.detail,'time':x.created_at.isoformat()} for x in Audit.query.order_by(Audit.id.desc()).limit(30)])
 if __name__=='__main__':
     with app.app_context(): seed()
-    app.run(host='127.0.0.1',port=8000,debug=True)
+    app.run(host='127.0.0.1',port=8000)
